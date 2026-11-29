@@ -217,6 +217,70 @@ def renew_domain() -> None:
         console.print(f"[bold]Операция:[/bold] {result.tx_summary}")
 
 
+async def _background_loop(domains: list[str], interval_hours: int) -> None:
+    console.print(
+        f"[green]Мониторинг запущен[/green] "
+        f"(доменов: {len(domains)}, интервал: {interval_hours} ч.). Остановка: Ctrl+C."
+    )
+    while True:
+        now_label = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        console.print(f"\n[dim][{now_label}] Проверка...[/dim]")
+        for domain in domains:
+            plan = await build_renewal_plan(domain)
+            if plan.ready:
+                res = await execute_domain_renewal(plan)
+                detail = res.error or res.tx_summary or "OK"
+                console.print(f"  {domain}: {res.status} — {detail}")
+            else:
+                console.print(f"  {domain}: {plan.reason}")
+        await asyncio.sleep(interval_hours * 3600)
+
+
+def run_background_monitor() -> None:
+    domains = _load_watched_domains()
+    if not domains:
+        raw = questionary.text(
+            "Домены для мониторинга (через пробел или запятую, например rammstein.ton):"
+        ).ask()
+        if not raw:
+            return
+        domains = [d for d in _split_domains(raw) if normalize_ton_domain(d)]
+        if not domains:
+            console.print("[yellow]Корректные .ton-домены не указаны.[/yellow]")
+            return
+        _save_watched_domains(domains)
+
+    threshold_days = get_renewal_threshold_days()
+    amount_gram = get_renewal_amount_gram()
+    interval_hours = _get_check_interval_hours()
+    has_mnemonic = bool(get_ton_mnemonic())
+
+    console.print("\n[yellow]Предупреждение перед запуском фонового мониторинга:[/yellow]")
+    console.print(f"  Домены: {', '.join(domains)}")
+    console.print(
+        f"  Порог продления: {threshold_days} дн. | Сумма: {amount_gram} GRAM | Интервал: {interval_hours} ч."
+    )
+    console.print(f"  Сид-фраза задана: {'Да' if has_mnemonic else 'Нет'}")
+    console.print(
+        "  Если срок домена меньше или равен порогу и задана сид-фраза, "
+        "средства будут списаны автоматически."
+    )
+    console.print(
+        "  Пока идёт цикл, меню в этом окне недоступно. "
+        "Для возврата в меню нажмите Ctrl+C."
+    )
+
+    # Спрашиваем явно, так как дальше пойдёт автосписание при совпадении условий
+    if not questionary.confirm("Запустить фоновый мониторинг?", default=False).ask():
+        console.print("[yellow]Запуск отменён.[/yellow]")
+        return
+
+    try:
+        asyncio.run(_background_loop(domains, interval_hours))
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Мониторинг остановлен.[/yellow]")
+
+
 def _edit_secret_setting(env_key: str, label: str, validator=None) -> None:
     current_set = bool(get_ton_api_key()) if env_key == "TON_API_KEY" else bool(get_ton_mnemonic())
     choices = ["Задать / обновить", "Назад"]
@@ -364,13 +428,13 @@ def show_config() -> None:
 
 
 def main() -> None:
-    # Фоновый цикл мониторинга добавим следующим коммитом
     while True:
         choice = questionary.select(
             "TON domains:",
             choices=[
                 "Проверить домены",
                 "Продлить домен",
+                "Фоновый мониторинг",
                 "Настройки",
                 "Выход",
             ],
@@ -380,6 +444,8 @@ def main() -> None:
             check_domains()
         elif choice == "Продлить домен":
             renew_domain()
+        elif choice == "Фоновый мониторинг":
+            run_background_monitor()
         elif choice == "Настройки":
             show_config()
         else:
