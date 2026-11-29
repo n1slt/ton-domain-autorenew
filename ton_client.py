@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 import aiohttp
@@ -14,12 +16,15 @@ from tonutils.contracts.dns import TONDNSItem
 
 load_dotenv(override=True)
 
+CACHE_PATH = Path("domain_contracts_cache.json")
 TONCENTER_V3_BASE = "https://toncenter.com/api/v3"
 
 _DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9-]+$")
 _PLACEHOLDER_KEYS = {"", "your_api_key_here", "changeme", "none", "null"}
 _YEAR_SECONDS = 365 * 86400
 
+MIN_THRESHOLD_DAYS = 1
+MAX_THRESHOLD_DAYS = 365
 DEFAULT_THRESHOLD_DAYS = 30
 
 
@@ -47,7 +52,8 @@ def get_renewal_threshold_days(default: int = DEFAULT_THRESHOLD_DAYS) -> int:
     if not raw:
         return default
     try:
-        return int(raw)
+        days = int(raw)
+        return days if MIN_THRESHOLD_DAYS <= days <= MAX_THRESHOLD_DAYS else default
     except ValueError:
         return default
 
@@ -108,6 +114,61 @@ def _extract_address_from_dns_record(record: Any) -> Optional[str]:
     if isinstance(record, (tuple, list)) and len(record) >= 2:
         return _extract_address_from_dns_record(record[1])
     return None
+
+
+def _parse_env_override_contracts() -> dict[str, str]:
+    raw = (os.getenv("TON_DOMAIN_CONTRACTS") or "").strip()
+    if not raw:
+        return {}
+    result: dict[str, str] = {}
+    for chunk in re.split(r"[\s,;]+", raw):
+        if "=" not in chunk:
+            continue
+        k, v = chunk.split("=", 1)
+        dom = normalize_ton_domain(k)
+        addr = _format_address(v)
+        if dom and addr:
+            result[dom] = addr
+    return result
+
+
+def load_cached_contracts() -> dict[str, str]:
+    if not CACHE_PATH.exists():
+        return {}
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for k, v in data.items():
+        dom = normalize_ton_domain(str(k))
+        addr = _format_address(v)
+        if dom and addr:
+            cleaned[dom] = addr
+    return cleaned
+
+
+def save_cached_contracts(mapping: dict[str, str]) -> None:
+    # Сортируем ключи, чтобы записи в кэше не перемешивались при обновлениях
+    sorted_items = {k: mapping[k] for k in sorted(mapping)}
+    payload = json.dumps(sorted_items, ensure_ascii=False, indent=2) + "\n"
+    tmp_path = CACHE_PATH.with_suffix(".json.tmp")
+    tmp_path.write_text(payload, encoding="utf-8")
+    tmp_path.replace(CACHE_PATH)
+
+
+def save_domain_contract(domain: str, contract_addr: str) -> None:
+    dom = normalize_ton_domain(domain)
+    addr = _format_address(contract_addr)
+    if not dom or not addr:
+        return
+    cache = load_cached_contracts()
+    if cache.get(dom) == addr and CACHE_PATH.exists():
+        return
+    cache[dom] = addr
+    save_cached_contracts(cache)
 
 
 def _compute_expiration_state(
@@ -221,12 +282,27 @@ async def check_ton_domain(raw_domain: str) -> DomainCheckResult:
 
     try:
         async with client:
-            nft_addr = await _lookup_nft_item_address_v3(domain)
+            override_addr = _parse_env_override_contracts().get(domain)
+            cached_addr = load_cached_contracts().get(domain)
+            configured = override_addr or cached_addr
+
+            nft_addr: Optional[Address] = None
+            if configured:
+                try:
+                    nft_addr = Address(configured)
+                except Exception:
+                    nft_addr = None
+
+            if nft_addr is None:
+                nft_addr = await _lookup_nft_item_address_v3(domain)
 
             if nft_addr is not None:
                 is_active, expires_at, err = await _read_nft_expiry(client, nft_addr)
                 if is_active:
                     fmt_addr = _format_address(nft_addr)
+                    # Ручные оверрайды из env в кэш не сохраняем, чтобы не смешивать источники
+                    if expires_at is not None and fmt_addr and not override_addr:
+                        save_domain_contract(domain, fmt_addr)
                     days_left, renewal_needed = _compute_expiration_state(
                         expires_at, threshold_days
                     )
