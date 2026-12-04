@@ -171,6 +171,28 @@ def save_domain_contract(domain: str, contract_addr: str) -> None:
     save_cached_contracts(cache)
 
 
+def remove_cached_domains(domains: list[str]) -> int:
+    to_remove = {
+        normalize_ton_domain(d) or d.strip().lower()
+        for d in domains
+        if d and d.strip()
+    }
+    if not to_remove:
+        return 0
+    cache = load_cached_contracts()
+    before = len(cache)
+    filtered = {k: v for k, v in cache.items() if k not in to_remove}
+    save_cached_contracts(filtered)
+    return before - len(filtered)
+
+
+def clear_cached_contracts() -> int:
+    cache = load_cached_contracts()
+    count = len(cache)
+    save_cached_contracts({})
+    return count
+
+
 def _compute_expiration_state(
     expires_at: Optional[int], threshold_days: int
 ) -> tuple[Optional[int], Optional[bool]]:
