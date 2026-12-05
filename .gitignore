@@ -1,22 +1,42 @@
-# Секреты и конфигурация
+# Секреты, конфиг и локальные данные проекта
 .env
-.env.local
+.env.*
+domain_contracts_cache.json
+watched_domains.json
 *.key
+*.pem
 
-# Python
+# Бэкапы
+backups/
+*.bak
+*.backup
+
+# Python и виртуальные окружения
 __pycache__/
 *.py[cod]
+*$py.class
 .venv/
+.venv*/
 venv/
 env/
+*.egg-info/
+dist/
+build/
+
+# Тесты и кэш инструментов
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
 # Системный мусор (Windows и Mac)
 .DS_Store
 Thumbs.db
+desktop.ini
 
 # Редакторы и IDE
 .vscode/
 .idea/
 
-# Логи
+# Логи и временные файлы
 *.log
+*.tmp
