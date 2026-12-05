@@ -18,9 +18,16 @@ from ton_client import (
 
 load_dotenv(override=True)
 
-# Минимальная сумма под газ контракта, чтобы перевод не отвалился по комиссии
 MIN_RENEWAL_GRAM = 0.015
 DEFAULT_RENEWAL_GRAM = 0.015
+
+_PLACEHOLDER_MNEMONICS = {
+    "",
+    "your_mnemonic_here",
+    "changeme",
+    "none",
+    "null",
+}
 
 
 @dataclass
@@ -45,8 +52,10 @@ class RenewalExecutionResult:
 
 
 def get_ton_mnemonic() -> list[str]:
-    # Читаем сид-фразу из окружения и проверяем стандартную длину (12 или 24 слова)
+    load_dotenv(override=True)
     raw = (os.getenv("TON_MNEMONIC") or "").strip()
+    if raw.lower() in _PLACEHOLDER_MNEMONICS:
+        return []
     words = raw.split()
     if len(words) not in {12, 24}:
         return []
@@ -54,7 +63,8 @@ def get_ton_mnemonic() -> list[str]:
 
 
 def get_renewal_amount_gram(default: float = DEFAULT_RENEWAL_GRAM) -> float:
-    raw = (os.getenv("RENEWAL_AMOUNT_GRAM") or "").strip()
+    load_dotenv(override=True)
+    raw = (os.getenv("RENEWAL_AMOUNT_GRAM") or os.getenv("RENEWAL_AMOUNT_TON") or "").strip()
     if not raw:
         return default
     try:
@@ -62,6 +72,20 @@ def get_renewal_amount_gram(default: float = DEFAULT_RENEWAL_GRAM) -> float:
         return val if val >= MIN_RENEWAL_GRAM else default
     except ValueError:
         return default
+
+
+def _format_tx_summary(
+    tx_ref: object,
+    destination: str,
+    amount_gram: float,
+    comment: Optional[str] = "renew",
+) -> str:
+    suffix = f", comment: {comment}" if comment else ""
+    if tx_ref is not None:
+        raw = str(tx_ref).strip()
+        if raw and "< Tl-B" not in raw and "<Cell" not in raw and len(raw) <= 128:
+            return raw
+    return f"отправлено на {destination} ({amount_gram} GRAM{suffix})"
 
 
 async def build_renewal_plan(
@@ -82,6 +106,7 @@ async def build_renewal_plan(
         )
 
     check: DomainCheckResult = await check_ton_domain(domain)
+
     if not check.exists or not check.contract_address:
         return RenewalPlan(
             domain=domain,
@@ -104,13 +129,14 @@ async def build_renewal_plan(
             days_left=check.days_left,
         )
 
-    if not get_ton_mnemonic():
+    words = get_ton_mnemonic()
+    if not words:
         return RenewalPlan(
             domain=domain,
             target_address=check.contract_address,
             amount_gram=fee,
             ready=False,
-            reason="Не задана фраза TON_MNEMONIC",
+            reason="Не задана фраза TON_MNEMONIC (12 или 24 слова)",
             renewal_needed=check.renewal_needed,
             days_left=check.days_left,
         )
@@ -140,23 +166,34 @@ async def execute_domain_renewal(
         )
 
     words = get_ton_mnemonic()
+    if not words:
+        return RenewalExecutionResult(
+            domain=plan.domain,
+            success=False,
+            status="Ошибка",
+            amount_gram=plan.amount_gram,
+            error="Не задан TON_MNEMONIC",
+        )
+
     client = create_ton_client()
     try:
         async with client:
             wallet, _, _, _ = WalletV5R1.from_mnemonic(client, words)
-            kwargs = {
+            transfer_kwargs = {
                 "destination": plan.target_address,
                 "amount": to_nano(plan.amount_gram),
             }
             if comment:
-                kwargs["body"] = comment
-            await wallet.transfer(**kwargs)
+                transfer_kwargs["body"] = comment
+            tx_ref = await wallet.transfer(**transfer_kwargs)
             return RenewalExecutionResult(
                 domain=plan.domain,
                 success=True,
                 status="Отправлено",
                 amount_gram=plan.amount_gram,
-                tx_summary=f"{plan.amount_gram} GRAM -> {plan.target_address}",
+                tx_summary=_format_tx_summary(
+                    tx_ref, plan.target_address, plan.amount_gram, comment
+                ),
             )
     except Exception as exc:
         return RenewalExecutionResult(

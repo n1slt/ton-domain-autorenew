@@ -19,6 +19,8 @@ from domain_renew import (
     get_ton_mnemonic,
 )
 from ton_client import (
+    MAX_THRESHOLD_DAYS,
+    MIN_THRESHOLD_DAYS,
     DomainCheckResult,
     check_ton_domain,
     clear_cached_contracts,
@@ -33,9 +35,6 @@ load_dotenv(override=True)
 console = Console()
 ENV_PATH = Path(".env")
 WATCHED_DOMAINS_PATH = Path("watched_domains.json")
-
-MIN_THRESHOLD_DAYS = 1
-MAX_THRESHOLD_DAYS = 365
 
 MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 168
@@ -282,44 +281,37 @@ def run_background_monitor() -> None:
 
 
 def _manage_contract_cache() -> None:
-    # Отдельное подменю кэша, чтобы случайно не стереть все контракты одним кликом
-    while True:
-        cache = load_cached_contracts()
-        console.print(f"\n[bold]Записей в кэше:[/bold] {len(cache)}")
-        for dom, addr in cache.items():
-            console.print(f"  {dom}: {addr}")
+    cache = load_cached_contracts()
+    if not cache:
+        console.print("[dim]Кэш контрактов пуст.[/dim]")
+        return
 
-        action = questionary.select(
-            "Кэш контрактов:",
-            choices=[
-                "Удалить выбранные домены",
-                "Очистить весь кэш",
-                "Назад",
-            ],
+    console.print("[bold]Сохранённые контракты:[/bold]")
+    for dom, addr in cache.items():
+        console.print(f"  {dom} -> {addr}")
+
+    action = questionary.select(
+        "Кэш контрактов:",
+        choices=[
+            "Выбрать домены для удаления",
+            "Очистить весь кэш",
+            "Назад",
+        ],
+    ).ask()
+
+    if action == "Выбрать домены для удаления":
+        console.print("[dim]Пробел — отметить, A — выбрать все, I — инвертировать, Enter — удалить.[/dim]")
+        selected = questionary.checkbox(
+            "Домены для удаления из кэша:",
+            choices=list(cache.keys()),
         ).ask()
-
-        if action is None or action == "Назад":
-            return
-
-        if action == "Удалить выбранные домены":
-            if not cache:
-                console.print("[dim]Кэш пуст.[/dim]")
-                continue
-            selected = questionary.checkbox(
-                "Выберите домены для удаления из кэша:",
-                choices=list(cache.keys()),
-            ).ask()
-            if selected:
-                removed = remove_cached_domains(selected)
-                console.print(f"[green]Удалено записей: {removed}.[/green]")
-
-        elif action == "Очистить весь кэш":
-            if not cache:
-                console.print("[dim]Кэш уже пуст.[/dim]")
-                continue
-            if questionary.confirm("Очистить весь кэш контрактов?", default=False).ask():
-                cleared = clear_cached_contracts()
-                console.print(f"[green]Очищено записей: {cleared}.[/green]")
+        if selected:
+            removed = remove_cached_domains(selected)
+            console.print(f"[green]Удалено записей: {removed}.[/green]")
+    elif action == "Очистить весь кэш":
+        if questionary.confirm("Удалить все записи из кэша контрактов?", default=False).ask():
+            removed = clear_cached_contracts()
+            console.print(f"[green]Удалено записей: {removed}.[/green]")
 
 
 def _edit_secret_setting(env_key: str, label: str, validator=None) -> None:
@@ -384,9 +376,9 @@ def show_config() -> None:
                 "Сумма продления (GRAM)",
                 "Интервал проверки (часов)",
                 "Домены мониторинга",
-                "Кэш контрактов",
                 "TON_API_KEY",
                 "TON_MNEMONIC",
+                "Кэш контрактов",
                 "Назад",
             ],
         ).ask()
@@ -462,14 +454,14 @@ def show_config() -> None:
                 _save_watched_domains(cleaned)
                 console.print("[green]Список доменов сохранён в watched_domains.json.[/green]")
 
-        elif action == "Кэш контрактов":
-            _manage_contract_cache()
-
         elif action == "TON_API_KEY":
             _edit_secret_setting("TON_API_KEY", "TON_API_KEY")
 
         elif action == "TON_MNEMONIC":
             _edit_secret_setting("TON_MNEMONIC", "TON_MNEMONIC", validator=_validate_mnemonic)
+
+        elif action == "Кэш контрактов":
+            _manage_contract_cache()
 
 
 def main() -> None:
