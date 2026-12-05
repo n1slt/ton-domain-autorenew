@@ -19,20 +19,23 @@ from domain_renew import (
     get_ton_mnemonic,
 )
 from ton_client import (
-    MAX_THRESHOLD_DAYS,
-    MIN_THRESHOLD_DAYS,
     DomainCheckResult,
     check_ton_domain,
+    clear_cached_contracts,
     get_renewal_threshold_days,
     get_ton_api_key,
     load_cached_contracts,
     normalize_ton_domain,
+    remove_cached_domains,
 )
 
 load_dotenv(override=True)
 console = Console()
 ENV_PATH = Path(".env")
 WATCHED_DOMAINS_PATH = Path("watched_domains.json")
+
+MIN_THRESHOLD_DAYS = 1
+MAX_THRESHOLD_DAYS = 365
 
 MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 168
@@ -74,7 +77,6 @@ def _load_watched_domains() -> list[str]:
         except Exception:
             pass
 
-    # Переносим список из старой переменной WATCH_DOMAINS в отдельный JSON
     raw_env = (os.getenv("WATCH_DOMAINS") or "").strip()
     if raw_env:
         migrated = _split_domains(raw_env)
@@ -86,7 +88,6 @@ def _load_watched_domains() -> list[str]:
 def _save_watched_domains(domains: list[str]) -> None:
     cleaned = [d for d in _split_domains(" ".join(domains)) if normalize_ton_domain(d)]
     payload = json.dumps(cleaned, ensure_ascii=False, indent=2) + "\n"
-    # Пишем через временный файл, чтобы не затереть список при сбое записи
     tmp_path = WATCHED_DOMAINS_PATH.with_suffix(".json.tmp")
     tmp_path.write_text(payload, encoding="utf-8")
     tmp_path.replace(WATCHED_DOMAINS_PATH)
@@ -270,7 +271,6 @@ def run_background_monitor() -> None:
         "Для возврата в меню нажмите Ctrl+C."
     )
 
-    # Спрашиваем явно, так как дальше пойдёт автосписание при совпадении условий
     if not questionary.confirm("Запустить фоновый мониторинг?", default=False).ask():
         console.print("[yellow]Запуск отменён.[/yellow]")
         return
@@ -279,6 +279,47 @@ def run_background_monitor() -> None:
         asyncio.run(_background_loop(domains, interval_hours))
     except KeyboardInterrupt:
         console.print("\n[yellow]Мониторинг остановлен.[/yellow]")
+
+
+def _manage_contract_cache() -> None:
+    # Отдельное подменю кэша, чтобы случайно не стереть все контракты одним кликом
+    while True:
+        cache = load_cached_contracts()
+        console.print(f"\n[bold]Записей в кэше:[/bold] {len(cache)}")
+        for dom, addr in cache.items():
+            console.print(f"  {dom}: {addr}")
+
+        action = questionary.select(
+            "Кэш контрактов:",
+            choices=[
+                "Удалить выбранные домены",
+                "Очистить весь кэш",
+                "Назад",
+            ],
+        ).ask()
+
+        if action is None or action == "Назад":
+            return
+
+        if action == "Удалить выбранные домены":
+            if not cache:
+                console.print("[dim]Кэш пуст.[/dim]")
+                continue
+            selected = questionary.checkbox(
+                "Выберите домены для удаления из кэша:",
+                choices=list(cache.keys()),
+            ).ask()
+            if selected:
+                removed = remove_cached_domains(selected)
+                console.print(f"[green]Удалено записей: {removed}.[/green]")
+
+        elif action == "Очистить весь кэш":
+            if not cache:
+                console.print("[dim]Кэш уже пуст.[/dim]")
+                continue
+            if questionary.confirm("Очистить весь кэш контрактов?", default=False).ask():
+                cleared = clear_cached_contracts()
+                console.print(f"[green]Очищено записей: {cleared}.[/green]")
 
 
 def _edit_secret_setting(env_key: str, label: str, validator=None) -> None:
@@ -343,6 +384,7 @@ def show_config() -> None:
                 "Сумма продления (GRAM)",
                 "Интервал проверки (часов)",
                 "Домены мониторинга",
+                "Кэш контрактов",
                 "TON_API_KEY",
                 "TON_MNEMONIC",
                 "Назад",
@@ -419,6 +461,9 @@ def show_config() -> None:
                 cleaned = [d for d in _split_domains(raw) if normalize_ton_domain(d)]
                 _save_watched_domains(cleaned)
                 console.print("[green]Список доменов сохранён в watched_domains.json.[/green]")
+
+        elif action == "Кэш контрактов":
+            _manage_contract_cache()
 
         elif action == "TON_API_KEY":
             _edit_secret_setting("TON_API_KEY", "TON_API_KEY")
