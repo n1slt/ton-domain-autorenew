@@ -1,4 +1,6 @@
-tonutils
+aiohttp
+python-dotenv
 questionary
 rich
-python-dotenv
+ton-core
+tonutils
