@@ -14,10 +14,12 @@ from ton_core import Address, DNSCategory, NetworkGlobalID
 from tonutils.clients import ToncenterClient
 from tonutils.contracts.dns import TONDNSItem
 
-load_dotenv(override=True)
-
-CACHE_PATH = Path("domain_contracts_cache.json")
+BASE_DIR = Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
+CACHE_PATH = BASE_DIR / "domain_contracts_cache.json"
 TONCENTER_V3_BASE = "https://toncenter.com/api/v3"
+
+load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 _DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9-]+$")
 _PLACEHOLDER_KEYS = {"", "your_api_key_here", "changeme", "none", "null"}
@@ -41,13 +43,13 @@ class DomainCheckResult:
 
 
 def get_ton_api_key() -> str:
-    load_dotenv(override=True)
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw_key = (os.getenv("TON_API_KEY") or "").strip()
     return "" if raw_key.lower() in _PLACEHOLDER_KEYS else raw_key
 
 
 def get_renewal_threshold_days(default: int = DEFAULT_THRESHOLD_DAYS) -> int:
-    load_dotenv(override=True)
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw = (os.getenv("RENEWAL_THRESHOLD_DAYS") or "").strip()
     if not raw:
         return default
