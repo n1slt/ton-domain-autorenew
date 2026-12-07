@@ -230,6 +230,62 @@ def _get_venv_pythonw() -> Path:
     return Path(sys.executable)
 
 
+STARTUP_VBS_NAME = "TonDomainAutorenew.vbs"
+
+
+def _get_startup_dir() -> Path | None:
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+
+
+def _get_startup_script_path() -> Path | None:
+    startup_dir = _get_startup_dir()
+    if startup_dir is None:
+        return None
+    return startup_dir / STARTUP_VBS_NAME
+
+
+def _vbs_quote(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _enable_startup_autostart(pythonw_path: Path, script_path: Path, work_dir: Path) -> tuple[bool, str]:
+    if os.name != "nt":
+        return False, "Автозагрузка через Startup доступна только на Windows."
+
+    vbs_path = _get_startup_script_path()
+    if vbs_path is None:
+        return False, "Не найдена папка APPDATA."
+
+    startup_dir = vbs_path.parent
+    startup_dir.mkdir(parents=True, exist_ok=True)
+
+    cmd_line = f"{_vbs_quote(str(pythonw_path))} {_vbs_quote(str(script_path))} --daemon"
+    vbs_content = (
+        'Set shell = CreateObject("WScript.Shell")\r\n'
+        f"shell.CurrentDirectory = {_vbs_quote(str(work_dir))}\r\n"
+        f"shell.Run {_vbs_quote(cmd_line)}, 0, False\r\n"
+    )
+
+    tmp_vbs = startup_dir / f"{STARTUP_VBS_NAME}.tmp"
+    tmp_vbs.write_text(vbs_content, encoding="utf-8")
+    tmp_vbs.replace(vbs_path)
+    return True, f"Автозапуск при входе в Windows настроен ({vbs_path.name})."
+
+
+def _disable_startup_autostart() -> bool:
+    vbs_path = _get_startup_script_path()
+    if not vbs_path or not vbs_path.exists():
+        return False
+    try:
+        vbs_path.unlink()
+        return True
+    except Exception:
+        return False
+
+
 def _build_task_xml(pythonw_path: Path, script_path: Path, work_dir: Path) -> str:
     user_domain = os.environ.get("USERDOMAIN")
     user_name = os.environ.get("USERNAME") or ""
@@ -351,7 +407,12 @@ def _start_daemon_now() -> tuple[bool, str]:
     if existing_pid and _is_pid_running(existing_pid):
         return True, f"Мониторинг уже запущен (PID {existing_pid})."
 
-    task_ok, task_msg = _ensure_scheduled_task()
+    pythonw_path = _get_venv_pythonw()
+    script_path = Path(__file__).resolve()
+
+    startup_ok, startup_msg = _enable_startup_autostart(pythonw_path, script_path, BASE_DIR)
+    task_ok, _ = _ensure_scheduled_task()
+
     if task_ok:
         run_proc = subprocess.run(
             ["schtasks", "/run", "/tn", TASK_NAME],
@@ -361,29 +422,32 @@ def _start_daemon_now() -> tuple[bool, str]:
             errors="replace",
         )
         if run_proc.returncode == 0:
-            return True, f"Фоновый мониторинг запущен. {task_msg}"
+            note = startup_msg if startup_ok else ""
+            return True, f"Фоновый мониторинг запущен. {note}".strip()
 
-    pythonw_path = _get_venv_pythonw()
     flags = 0
     if os.name == "nt":
         flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
         )
     subprocess.Popen(
-        [str(pythonw_path), str(BASE_DIR / "main.py"), "--daemon"],
+        [str(pythonw_path), str(script_path), "--daemon"],
         cwd=str(BASE_DIR),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=flags,
     )
-    if task_ok:
-        return True, f"Фоновый мониторинг запущен. {task_msg}"
-    return True, f"Фоновый мониторинг запущен в текущей сессии. {task_msg}"
+    if startup_ok:
+        return True, f"Фоновый мониторинг запущен. {startup_msg}"
+    return True, f"Фоновый мониторинг запущен в текущей сессии. {startup_msg}"
 
 
 def _stop_daemon_now() -> tuple[bool, str]:
     parts: list[str] = []
+
+    if _disable_startup_autostart():
+        parts.append("Автозапуск при входе отключён.")
 
     if os.name == "nt":
         end_proc = subprocess.run(
