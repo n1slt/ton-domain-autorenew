@@ -22,14 +22,14 @@ if not exist "%VENV_PY%" (
         pause
         exit /b 1
     )
-    echo Устанавливаю зависимости...
-    "%VENV_PY%" -m pip install --upgrade pip
-    "%VENV_PY%" -m pip install -r requirements.txt
-    if errorlevel 1 (
-        echo Ошибка при установке зависимостей.
-        pause
-        exit /b 1
-    )
+)
+
+echo Проверяю зависимости...
+"%VENV_PY%" -m pip install -r requirements.txt --quiet
+if errorlevel 1 (
+    echo Ошибка при установке зависимостей.
+    pause
+    exit /b 1
 )
 
 "%VENV_PY%" "%~dp0main.py"
