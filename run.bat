@@ -4,6 +4,8 @@ setlocal
 cd /d "%~dp0"
 
 set "VENV_PY=%~dp0.venv\Scripts\python.exe"
+set "PIP_DISABLE_PIP_VERSION_CHECK=1"
+set "IS_FIRST_RUN=0"
 
 where python >nul 2>nul
 if errorlevel 1 (
@@ -15,6 +17,7 @@ if errorlevel 1 (
 )
 
 if not exist "%VENV_PY%" (
+    set "IS_FIRST_RUN=1"
     echo Создаю .venv...
     python -m venv .venv
     if errorlevel 1 (
@@ -25,9 +28,16 @@ if not exist "%VENV_PY%" (
 )
 
 echo Проверяю зависимости...
-"%VENV_PY%" -m pip install -r requirements.txt --quiet
+if "%IS_FIRST_RUN%"=="1" (
+    "%VENV_PY%" -m pip install -r requirements.txt --disable-pip-version-check --timeout 5 --retries 0
+) else (
+    "%VENV_PY%" -m pip install -r requirements.txt --quiet --disable-pip-version-check --timeout 5 --retries 0 >nul 2>&1
+)
+
 if errorlevel 1 (
-    echo Ошибка при установке зависимостей.
+    echo.
+    echo [ОШИБКА] Не удалось установить необходимые библиотеки.
+    echo Проверьте подключение к интернету и запустите run.bat снова.
     pause
     exit /b 1
 )
