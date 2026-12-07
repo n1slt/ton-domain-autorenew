@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
+import csv
+import ctypes
+import io
 import json
+import logging
 import os
 import re
+import subprocess
+import sys
+import tempfile
+import xml.sax.saxutils as saxutils
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import questionary
@@ -35,9 +45,13 @@ from ton_client import (
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 WATCHED_DOMAINS_PATH = BASE_DIR / "watched_domains.json"
+DAEMON_LOG_PATH = BASE_DIR / "daemon.log"
+DAEMON_PID_PATH = BASE_DIR / "daemon.pid"
+TASK_NAME = "TonDomainAutorenew"
 
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 console = Console()
+daemon_logger = logging.getLogger("ton_domain_daemon")
 
 MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 168
@@ -96,7 +110,6 @@ def _save_watched_domains(domains: list[str]) -> None:
 
 
 def _get_check_interval_hours(default: int = DEFAULT_INTERVAL_HOURS) -> int:
-    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw = (os.getenv("CHECK_INTERVAL_HOURS") or "").strip()
     if not raw:
         return default
@@ -129,6 +142,317 @@ def _upsert_env_value(key: str, value: str) -> None:
     tmp_env.write_text("\n".join(out) + "\n", encoding="utf-8")
     tmp_env.replace(ENV_PATH)
     load_dotenv(dotenv_path=ENV_PATH, override=True)
+
+
+def _setup_daemon_logging() -> None:
+    daemon_logger.setLevel(logging.INFO)
+    daemon_logger.propagate = False
+    if daemon_logger.handlers:
+        return
+
+    handler = RotatingFileHandler(
+        DAEMON_LOG_PATH,
+        maxBytes=1_048_576,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    formatter = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    handler.setFormatter(formatter)
+    daemon_logger.addHandler(handler)
+
+    def _excepthook(exc_type, exc_value, exc_tb) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        daemon_logger.critical("Необработанное исключение", exc_info=(exc_type, exc_value, exc_tb))
+
+    sys.excepthook = _excepthook
+
+
+def _is_pid_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _read_pid_file() -> int | None:
+    if not DAEMON_PID_PATH.exists():
+        return None
+    try:
+        pid = int(DAEMON_PID_PATH.read_text(encoding="utf-8").strip())
+        return pid if pid > 0 else None
+    except Exception:
+        return None
+
+
+def _write_pid_file(pid: int) -> None:
+    tmp_pid = DAEMON_PID_PATH.with_suffix(".pid.tmp")
+    tmp_pid.write_text(f"{pid}\n", encoding="utf-8")
+    tmp_pid.replace(DAEMON_PID_PATH)
+
+
+def _remove_pid_file() -> None:
+    try:
+        if DAEMON_PID_PATH.exists():
+            DAEMON_PID_PATH.unlink()
+    except Exception:
+        pass
+
+
+def _get_venv_pythonw() -> Path:
+    pyw = BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"
+    if pyw.exists():
+        return pyw
+    py = BASE_DIR / ".venv" / "Scripts" / "python.exe"
+    if py.exists():
+        return py
+    return Path(sys.executable)
+
+
+def _build_task_xml(pythonw_path: Path, script_path: Path, work_dir: Path) -> str:
+    user_domain = os.environ.get("USERDOMAIN")
+    user_name = os.environ.get("USERNAME") or ""
+    author = f"{user_domain}\\{user_name}" if user_domain and user_name else (user_name or "User")
+    user_id_xml = f"<UserId>{saxutils.escape(author)}</UserId>" if author else ""
+
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>{saxutils.escape(author)}</Author>
+    <Description>TON .ton domain background renewal monitor</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT30S</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      {user_id_xml}
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{saxutils.escape(str(pythonw_path))}</Command>
+      <Arguments>{saxutils.escape(f'"{script_path}" --daemon')}</Arguments>
+      <WorkingDirectory>{saxutils.escape(str(work_dir))}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _ensure_scheduled_task() -> tuple[bool, str]:
+    if os.name != "nt":
+        return False, "Планировщик задач доступен только на Windows."
+
+    pythonw_path = _get_venv_pythonw()
+    script_path = BASE_DIR / "main.py"
+    task_cmd = f'"{pythonw_path}" "{script_path}" --daemon'
+
+    proc_cli = subprocess.run(
+        [
+            "schtasks",
+            "/create",
+            "/tn",
+            TASK_NAME,
+            "/tr",
+            task_cmd,
+            "/sc",
+            "onlogon",
+            "/rl",
+            "limited",
+            "/f",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc_cli.returncode == 0:
+        return True, f"Задача '{TASK_NAME}' настроена."
+
+    xml_content = _build_task_xml(pythonw_path, script_path, BASE_DIR)
+    tmp_xml: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-16", suffix=".xml", delete=False) as f:
+            f.write(xml_content)
+            tmp_xml = Path(f.name)
+
+        proc_xml = subprocess.run(
+            ["schtasks", "/create", "/tn", TASK_NAME, "/xml", str(tmp_xml), "/f"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc_xml.returncode == 0:
+            return True, f"Задача '{TASK_NAME}' настроена."
+
+        err = (proc_cli.stderr or proc_cli.stdout or proc_xml.stderr or proc_xml.stdout or "").strip()
+        return False, f"Автозапуск в Планировщике не настроен ({err})."
+    finally:
+        if tmp_xml and tmp_xml.exists():
+            try:
+                tmp_xml.unlink()
+            except Exception:
+                pass
+
+
+def _start_daemon_now() -> tuple[bool, str]:
+    existing_pid = _read_pid_file()
+    if existing_pid and _is_pid_running(existing_pid):
+        return True, f"Мониторинг уже запущен (PID {existing_pid})."
+
+    task_ok, task_msg = _ensure_scheduled_task()
+    if task_ok:
+        run_proc = subprocess.run(
+            ["schtasks", "/run", "/tn", TASK_NAME],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if run_proc.returncode == 0:
+            return True, f"Фоновый мониторинг запущен. {task_msg}"
+
+    pythonw_path = _get_venv_pythonw()
+    flags = 0
+    if os.name == "nt":
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+        )
+    subprocess.Popen(
+        [str(pythonw_path), str(BASE_DIR / "main.py"), "--daemon"],
+        cwd=str(BASE_DIR),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+    )
+    if task_ok:
+        return True, f"Фоновый мониторинг запущен. {task_msg}"
+    return True, f"Фоновый мониторинг запущен в текущей сессии. {task_msg}"
+
+
+def _stop_daemon_now() -> tuple[bool, str]:
+    parts: list[str] = []
+
+    if os.name == "nt":
+        end_proc = subprocess.run(
+            ["schtasks", "/end", "/tn", TASK_NAME],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if end_proc.returncode == 0:
+            parts.append("Задача остановлена.")
+
+    pid = _read_pid_file()
+    if pid:
+        if _is_pid_running(pid):
+            if os.name == "nt":
+                kill_proc = subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/F"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                if kill_proc.returncode == 0:
+                    parts.append(f"Процесс {pid} завершён.")
+            else:
+                try:
+                    os.kill(pid, 15)
+                    parts.append(f"Процесс {pid} остановлен.")
+                except OSError:
+                    pass
+        _remove_pid_file()
+
+    return True, " ".join(parts) if parts else "Фоновый процесс не запущен."
+
+
+def _print_daemon_status() -> None:
+    pid = _read_pid_file()
+    running = bool(pid and _is_pid_running(pid))
+    if pid and not running:
+        _remove_pid_file()
+        pid = None
+
+    task_state = "не найдена"
+    if os.name == "nt":
+        q_proc = subprocess.run(
+            ["schtasks", "/query", "/tn", TASK_NAME, "/fo", "CSV", "/nh"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if q_proc.returncode == 0 and q_proc.stdout.strip():
+            rows = list(csv.reader(io.StringIO(q_proc.stdout.strip())))
+            if rows and len(rows[0]) >= 3:
+                task_state = rows[0][2].strip()
+            else:
+                task_state = "зарегистрирована"
+
+    console.print(f"[bold]Статус:[/bold] {'АКТИВЕН' if running else 'ОСТАНОВЛЕН'}")
+    console.print(f"[bold]PID:[/bold] {pid or 'нет'}")
+    console.print(f"[bold]Задача:[/bold] {task_state}")
+
+    if DAEMON_LOG_PATH.exists():
+        lines = DAEMON_LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+        if lines:
+            console.print("\n[bold]Последние строки daemon.log:[/bold]")
+            for line in lines[-10:]:
+                console.print(f"  {line}")
 
 
 def _print_domain_result(result: DomainCheckResult, threshold_days: int) -> None:
@@ -220,72 +544,135 @@ def renew_domain() -> None:
         console.print(f"[bold]Операция:[/bold] {result.tx_summary}")
 
 
-async def _background_loop(domains: list[str], interval_hours: int) -> None:
-    console.print(
-        f"[green]Мониторинг запущен[/green] "
-        f"(доменов: {len(domains)}, интервал: {interval_hours} ч.). Остановка: Ctrl+C."
-    )
-    while True:
-        now_label = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        console.print(f"\n[dim][{now_label}] Проверка...[/dim]")
-        try:
-            for domain in domains:
-                plan = await build_renewal_plan(domain)
-                if plan.ready:
-                    res = await execute_domain_renewal(plan)
-                    detail = res.error or res.tx_summary or "OK"
-                    console.print(f"  {domain}: {res.status} — {detail}")
-                else:
-                    console.print(f"  {domain}: {plan.reason}")
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            console.print(f"  [red]Сбой цикла:[/red] {_format_safe_error(exc)}")
-        await asyncio.sleep(interval_hours * 3600)
+async def _daemon_loop() -> None:
+    _setup_daemon_logging()
+    existing_pid = _read_pid_file()
+    if existing_pid and existing_pid != os.getpid() and _is_pid_running(existing_pid):
+        daemon_logger.warning("Уже запущен процесс PID=%s, выход.", existing_pid)
+        return
+
+    _write_pid_file(os.getpid())
+    daemon_logger.info("Демон запущен (PID=%s).", os.getpid())
+
+    try:
+        while True:
+            domains = _load_watched_domains()
+            interval_hours = _get_check_interval_hours()
+            has_mnemonic = bool(get_ton_mnemonic())
+
+            if not domains:
+                daemon_logger.info("Список доменов пуст; ожидание %s ч.", interval_hours)
+            else:
+                daemon_logger.info(
+                    "Проверка: доменов=%s, порог=%s дн., сумма=%s GRAM, мнемоника=%s",
+                    len(domains),
+                    get_renewal_threshold_days(),
+                    get_renewal_amount_gram(),
+                    "да" if has_mnemonic else "нет",
+                )
+                for domain in domains:
+                    try:
+                        plan = await build_renewal_plan(domain)
+                        if plan.ready:
+                            res = await execute_domain_renewal(plan)
+                            detail = res.error or res.tx_summary or "OK"
+                            level = logging.INFO if res.success else logging.WARNING
+                            daemon_logger.log(level, "%s: %s — %s", domain, res.status, detail)
+                        else:
+                            daemon_logger.info("%s: %s", domain, plan.reason)
+                    except Exception as exc:
+                        daemon_logger.error("Ошибка по %s: %s", domain, _format_safe_error(exc))
+
+            await asyncio.sleep(interval_hours * 3600)
+    except asyncio.CancelledError:
+        raise
+    finally:
+        if _read_pid_file() == os.getpid():
+            _remove_pid_file()
+        daemon_logger.info("Демон остановлен (PID=%s).", os.getpid())
+
+
+def run_daemon_mode() -> int:
+    try:
+        asyncio.run(_daemon_loop())
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    except Exception as exc:
+        _setup_daemon_logging()
+        daemon_logger.critical("Сбой демона: %s", _format_safe_error(exc))
+        return 1
 
 
 def run_background_monitor() -> None:
-    domains = _load_watched_domains()
-    if not domains:
-        raw = questionary.text(
-            "Домены для мониторинга (через пробел или запятую, например rammstein.ton):"
+    while True:
+        pid = _read_pid_file()
+        running = bool(pid and _is_pid_running(pid))
+        if pid and not running:
+            _remove_pid_file()
+            pid = None
+
+        watched = _load_watched_domains()
+        console.print()
+        console.print(
+            f"[bold]Фоновый режим:[/bold] {'[green]АКТИВЕН[/green]' if running else '[dim]ОСТАНОВЛЕН[/dim]'}"
+            + (f" (PID {pid})" if pid else "")
+        )
+
+        action = questionary.select(
+            "Фоновый мониторинг:",
+            choices=[
+                "Запустить 24/7",
+                "Остановить",
+                "Статус и лог",
+                "Назад",
+            ],
         ).ask()
-        if not raw:
+
+        if action is None or action == "Назад":
             return
-        domains = [d for d in _split_domains(raw) if normalize_ton_domain(d)]
-        if not domains:
-            console.print("[yellow]Корректные .ton-домены не указаны.[/yellow]")
-            return
-        _save_watched_domains(domains)
 
-    threshold_days = get_renewal_threshold_days()
-    amount_gram = get_renewal_amount_gram()
-    interval_hours = _get_check_interval_hours()
-    has_mnemonic = bool(get_ton_mnemonic())
+        if action == "Запустить 24/7":
+            domains = watched
+            if not domains:
+                raw = questionary.text(
+                    "Домены для мониторинга (через пробел или запятую, например rammstein.ton):"
+                ).ask()
+                if not raw:
+                    continue
+                domains = [d for d in _split_domains(raw) if normalize_ton_domain(d)]
+                if not domains:
+                    console.print("[yellow]Корректные .ton-домены не указаны.[/yellow]")
+                    continue
+                _save_watched_domains(domains)
 
-    console.print("\n[yellow]Предупреждение перед запуском фонового мониторинга:[/yellow]")
-    console.print(f"  Домены: {', '.join(domains)}")
-    console.print(
-        f"  Порог продления: {threshold_days} дн. | Сумма: {amount_gram} GRAM | Интервал: {interval_hours} ч."
-    )
-    console.print(f"  Сид-фраза задана: {'Да' if has_mnemonic else 'Нет'}")
-    console.print(
-        "  Если срок домена меньше или равен порогу и задана сид-фраза, "
-        "средства будут списаны автоматически."
-    )
-    console.print(
-        "  Пока идёт цикл, меню в этом окне недоступно. "
-        "Для возврата в меню нажмите Ctrl+C."
-    )
+            threshold_days = get_renewal_threshold_days()
+            amount_gram = get_renewal_amount_gram()
+            interval_hours = _get_check_interval_hours()
+            has_mnemonic = bool(get_ton_mnemonic())
 
-    if not questionary.confirm("Запустить фоновый мониторинг?", default=False).ask():
-        console.print("[yellow]Запуск отменён.[/yellow]")
-        return
+            console.print("\n[yellow]Параметры фонового мониторинга:[/yellow]")
+            console.print(f"  Домены: {', '.join(domains)}")
+            console.print(
+                f"  Порог: {threshold_days} дн. | Сумма: {amount_gram} GRAM | Интервал: {interval_hours} ч."
+            )
+            console.print(f"  Сид-фраза задана: {'Да' if has_mnemonic else 'Нет'}")
+            console.print("  После запуска окно можно закрыть — процесс останется в фоне.")
 
-    try:
-        asyncio.run(_background_loop(domains, interval_hours))
-    except KeyboardInterrupt:
-        console.print("\n[yellow]Мониторинг остановлен.[/yellow]")
+            if not questionary.confirm("Запустить фоновый мониторинг?", default=True).ask():
+                console.print("[yellow]Отменено.[/yellow]")
+                continue
+
+            ok, msg = _start_daemon_now()
+            console.print(f"[green]{msg}[/green]" if ok else f"[red]{msg}[/red]")
+
+        elif action == "Остановить":
+            ok, msg = _stop_daemon_now()
+            console.print(f"[green]{msg}[/green]" if ok else f"[red]{msg}[/red]")
+
+        elif action == "Статус и лог":
+            console.print()
+            _print_daemon_status()
 
 
 def _manage_contract_cache() -> None:
@@ -472,7 +859,7 @@ def show_config() -> None:
             _manage_contract_cache()
 
 
-def main() -> None:
+def run_interactive_menu() -> int:
     while True:
         choice = questionary.select(
             "TON domains:",
@@ -494,8 +881,30 @@ def main() -> None:
         elif choice == "Настройки":
             show_config()
         else:
-            break
+            return 0
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument("--daemon", action="store_true", help="Фоновый цикл мониторинга")
+    parser.add_argument("--stop-daemon", action="store_true", help="Остановить фоновый мониторинг")
+    parser.add_argument("--daemon-status", action="store_true", help="Статус демона и лог")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    if args.daemon:
+        return run_daemon_mode()
+    if args.stop_daemon:
+        ok, msg = _stop_daemon_now()
+        console.print(f"[green]{msg}[/green]" if ok else f"[red]{msg}[/red]")
+        return 0 if ok else 1
+    if args.daemon_status:
+        _print_daemon_status()
+        return 0
+    return run_interactive_menu()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
