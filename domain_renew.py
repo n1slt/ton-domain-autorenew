@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
@@ -16,7 +17,10 @@ from ton_client import (
     normalize_ton_domain,
 )
 
-load_dotenv(override=True)
+BASE_DIR = Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
+
+load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 MIN_RENEWAL_GRAM = 0.015
 DEFAULT_RENEWAL_GRAM = 0.015
@@ -52,7 +56,7 @@ class RenewalExecutionResult:
 
 
 def get_ton_mnemonic() -> list[str]:
-    load_dotenv(override=True)
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw = (os.getenv("TON_MNEMONIC") or "").strip()
     if raw.lower() in _PLACEHOLDER_MNEMONICS:
         return []
@@ -63,7 +67,7 @@ def get_ton_mnemonic() -> list[str]:
 
 
 def get_renewal_amount_gram(default: float = DEFAULT_RENEWAL_GRAM) -> float:
-    load_dotenv(override=True)
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw = (os.getenv("RENEWAL_AMOUNT_GRAM") or os.getenv("RENEWAL_AMOUNT_TON") or "").strip()
     if not raw:
         return default
