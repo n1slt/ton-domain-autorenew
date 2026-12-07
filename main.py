@@ -22,6 +22,7 @@ from ton_client import (
     MAX_THRESHOLD_DAYS,
     MIN_THRESHOLD_DAYS,
     DomainCheckResult,
+    _format_safe_error,
     check_ton_domain,
     clear_cached_contracts,
     get_renewal_threshold_days,
@@ -31,10 +32,12 @@ from ton_client import (
     remove_cached_domains,
 )
 
-load_dotenv(override=True)
+BASE_DIR = Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
+WATCHED_DOMAINS_PATH = BASE_DIR / "watched_domains.json"
+
+load_dotenv(dotenv_path=ENV_PATH, override=True)
 console = Console()
-ENV_PATH = Path(".env")
-WATCHED_DOMAINS_PATH = Path("watched_domains.json")
 
 MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 168
@@ -93,7 +96,7 @@ def _save_watched_domains(domains: list[str]) -> None:
 
 
 def _get_check_interval_hours(default: int = DEFAULT_INTERVAL_HOURS) -> int:
-    load_dotenv(override=True)
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw = (os.getenv("CHECK_INTERVAL_HOURS") or "").strip()
     if not raw:
         return default
@@ -125,7 +128,7 @@ def _upsert_env_value(key: str, value: str) -> None:
     tmp_env = ENV_PATH.with_suffix(".env.tmp")
     tmp_env.write_text("\n".join(out) + "\n", encoding="utf-8")
     tmp_env.replace(ENV_PATH)
-    load_dotenv(override=True)
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 
 def _print_domain_result(result: DomainCheckResult, threshold_days: int) -> None:
@@ -158,7 +161,7 @@ def _print_domain_result(result: DomainCheckResult, threshold_days: int) -> None
 
 
 async def _check_many(domains: list[str]) -> list[DomainCheckResult]:
-    return [await check_ton_domain(item) for item in domains]
+    return await asyncio.gather(*(check_ton_domain(item) for item in domains))
 
 
 def check_domains() -> None:
@@ -225,14 +228,19 @@ async def _background_loop(domains: list[str], interval_hours: int) -> None:
     while True:
         now_label = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         console.print(f"\n[dim][{now_label}] Проверка...[/dim]")
-        for domain in domains:
-            plan = await build_renewal_plan(domain)
-            if plan.ready:
-                res = await execute_domain_renewal(plan)
-                detail = res.error or res.tx_summary or "OK"
-                console.print(f"  {domain}: {res.status} — {detail}")
-            else:
-                console.print(f"  {domain}: {plan.reason}")
+        try:
+            for domain in domains:
+                plan = await build_renewal_plan(domain)
+                if plan.ready:
+                    res = await execute_domain_renewal(plan)
+                    detail = res.error or res.tx_summary or "OK"
+                    console.print(f"  {domain}: {res.status} — {detail}")
+                else:
+                    console.print(f"  {domain}: {plan.reason}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            console.print(f"  [red]Сбой цикла:[/red] {_format_safe_error(exc)}")
         await asyncio.sleep(interval_hours * 3600)
 
 
