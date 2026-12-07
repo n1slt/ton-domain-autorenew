@@ -43,13 +43,11 @@ class DomainCheckResult:
 
 
 def get_ton_api_key() -> str:
-    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw_key = (os.getenv("TON_API_KEY") or "").strip()
     return "" if raw_key.lower() in _PLACEHOLDER_KEYS else raw_key
 
 
 def get_renewal_threshold_days(default: int = DEFAULT_THRESHOLD_DAYS) -> int:
-    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw = (os.getenv("RENEWAL_THRESHOLD_DAYS") or "").strip()
     if not raw:
         return default
@@ -153,7 +151,6 @@ def load_cached_contracts() -> dict[str, str]:
 
 
 def save_cached_contracts(mapping: dict[str, str]) -> None:
-    # Сортируем ключи, чтобы записи в кэше не перемешивались при обновлениях
     sorted_items = {k: mapping[k] for k in sorted(mapping)}
     payload = json.dumps(sorted_items, ensure_ascii=False, indent=2) + "\n"
     tmp_path = CACHE_PATH.with_suffix(".json.tmp")
