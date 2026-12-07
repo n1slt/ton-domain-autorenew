@@ -56,7 +56,6 @@ class RenewalExecutionResult:
 
 
 def get_ton_mnemonic() -> list[str]:
-    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw = (os.getenv("TON_MNEMONIC") or "").strip()
     if raw.lower() in _PLACEHOLDER_MNEMONICS:
         return []
@@ -67,7 +66,6 @@ def get_ton_mnemonic() -> list[str]:
 
 
 def get_renewal_amount_gram(default: float = DEFAULT_RENEWAL_GRAM) -> float:
-    load_dotenv(dotenv_path=ENV_PATH, override=True)
     raw = (os.getenv("RENEWAL_AMOUNT_GRAM") or os.getenv("RENEWAL_AMOUNT_TON") or "").strip()
     if not raw:
         return default
