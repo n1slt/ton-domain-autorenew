@@ -20,23 +20,4 @@
 
 ## Диаграмма потоков данных (DFD)
 
-```mermaid
-flowchart TD
-    User["Пользователь / Автозапуск Windows"] --> Main["main.py (CLI и _daemon_loop)"]
-    Main <--> Config[".env и watched_domains.json"]
-    Main --> Client["ton_client.py"]
-    Client <--> Cache["domain_contracts_cache.json"]
-    Client <--> TON["Toncenter API v3 / TON Mainnet"]
-    Main --> Renew["domain_renew.py"]
-    Renew --> TON
-    Main <--> Runtime["daemon.log и daemon.pid"]
-
-    style User padding:12px 24px
-    style Main padding:12px 24px
-    style Config padding:12px 24px
-    style Client padding:12px 24px
-    style Cache padding:12px 24px
-    style TON padding:12px 24px
-    style Renew padding:12px 24px
-    style Runtime padding:12px 24px
-```
+![Диаграмма потоков данных (DFD)](dfd.svg)``

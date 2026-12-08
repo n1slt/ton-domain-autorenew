@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 500" width="1120" height="500" style="font-family: -apple-system, BlinkMacSystemFont, &#39;Segoe UI&#39;, Roboto, sans-serif;">
+  <defs>
+    <style>
+      .box { fill: #161b22; stroke: #30363d; stroke-width: 1.5; rx: 8; }
+      .box-accent { fill: #161b22; stroke: #58a6ff; stroke-width: 1.5; rx: 8; }
+      .title { fill: #e6edf3; font-size: 14px; font-weight: 600; text-anchor: middle; dominant-baseline: middle; }
+      .sub { fill: #8b949e; font-size: 12.5px; text-anchor: middle; dominant-baseline: middle; }
+      .edge { stroke: #7d8590; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .edge-bi { stroke: #7d8590; stroke-width: 1.6; fill: none; marker-start: url(#arrow-start); marker-end: url(#arrow); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7d8590" />
+    </marker>
+    <marker id="arrow-start" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 10 1 L 0 5 L 10 9 z" fill="#7d8590" />
+    </marker>
+  </defs>
+
+  
+  <path class="edge" d="M 270 68 L 560 68 L 560 106" />
+  <path class="edge-bi" d="M 430 143 L 155 143 L 155 248" />
+  <path class="edge" d="M 480 182 L 420 182 L 420 248" />
+  <path class="edge" d="M 640 182 L 700 182 L 700 248" />
+  <path class="edge-bi" d="M 690 143 L 965 143 L 965 248" />
+  <path class="edge-bi" d="M 360 320 L 360 362 L 250 362 L 250 402" />
+  <path class="edge-bi" d="M 455 320 L 455 362 L 620 362 L 620 402" />
+  <path class="edge" d="M 705 320 L 705 382 L 740 382 L 740 402" />
+
+  
+  <rect class="box" x="40" y="32" width="230" height="72" />
+  <text class="title" x="155" y="58">Пользователь /</text>
+  <text class="sub" x="155" y="80">Автозапуск Windows</text>
+
+  <rect class="box-accent" x="430" y="108" width="260" height="74" />
+  <text class="title" x="560" y="134">main.py</text>
+  <text class="sub" x="560" y="157">CLI и _daemon_loop</text>
+
+  <rect class="box" x="25" y="250" width="260" height="70" />
+  <text class="sub" x="155" y="274">.env</text>
+  <text class="title" x="155" y="298">watched_domains.json</text>
+
+  <rect class="box-accent" x="315" y="250" width="210" height="70" />
+  <text class="title" x="420" y="285">ton_client.py</text>
+
+  <rect class="box-accent" x="595" y="250" width="220" height="70" />
+  <text class="title" x="705" y="285">domain_renew.py</text>
+
+  <rect class="box" x="855" y="250" width="220" height="70" />
+  <text class="title" x="965" y="274">daemon.log</text>
+  <text class="title" x="965" y="298">daemon.pid</text>
+
+  <rect class="box" x="95" y="404" width="310" height="70" />
+  <text class="sub" x="250" y="428">Кэш контрактов</text>
+  <text class="title" x="250" y="452">domain_contracts_cache.json</text>
+
+  <rect class="box" x="540" y="404" width="280" height="70" />
+  <text class="title" x="680" y="428">Toncenter API v3</text>
+  <text class="sub" x="680" y="452">TON Mainnet</text>
+</svg>
