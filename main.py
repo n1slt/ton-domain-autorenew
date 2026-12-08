@@ -818,6 +818,7 @@ def _print_config_summary() -> None:
     console.print(f"Порог продления: {get_renewal_threshold_days()} дн.")
     console.print(f"Сумма продления: {get_renewal_amount_gram()} GRAM")
     console.print(f"Интервал проверки: {_get_check_interval_hours()} ч.")
+    console.print(f"Версия кошелька: {os.getenv('TON_WALLET_VERSION', 'V5R1')}")
     console.print(f"Домены мониторинга: {', '.join(watched) if watched else 'не заданы'}")
     console.print(f"Кэш контрактов: {len(cache)} домен(ов)")
     console.print(f"TON_API_KEY задан: {bool(get_ton_api_key())}")
@@ -837,6 +838,7 @@ def show_config() -> None:
                 "Домены мониторинга",
                 "TON_API_KEY",
                 "TON_MNEMONIC",
+                "Версия кошелька",
                 "Кэш контрактов",
                 "Назад",
             ],
@@ -918,6 +920,23 @@ def show_config() -> None:
 
         elif action == "TON_MNEMONIC":
             _edit_secret_setting("TON_MNEMONIC", "TON_MNEMONIC", validator=_validate_mnemonic)
+
+        elif action == "Версия кошелька":
+            current = (os.getenv("TON_WALLET_VERSION") or "V5R1").strip().upper()
+            versions = [
+                "V5R1", "V4R2", "V4R1", "V3R2", "V3R1",
+                "V2R2", "V2R1", "V1R3", "V1R2", "V1R1",
+                "V5BETA", "HIGHLOAD_V3R1", "HIGHLOAD_V2",
+                "PREPROCESSED_V2", "WALLET_TG"
+            ]
+            val = questionary.select(
+                f"Выберите версию (текущая: {current}):",
+                choices=versions,
+                default=current if current in versions else "V5R1",
+            ).ask()
+            if val:
+                _upsert_env_value("TON_WALLET_VERSION", val)
+                console.print(f"[green]Версия кошелька изменена на {val}.[/green]")
 
         elif action == "Кэш контрактов":
             _manage_contract_cache()

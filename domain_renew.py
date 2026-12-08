@@ -7,7 +7,16 @@ from typing import Optional
 
 from dotenv import load_dotenv
 from ton_core import to_nano
-from tonutils.contracts.wallet import WalletV5R1
+from tonutils.contracts.wallet import (
+    WalletV1R1, WalletV1R2, WalletV1R3,
+    WalletV2R1, WalletV2R2,
+    WalletV3R1, WalletV3R2,
+    WalletV4R1, WalletV4R2,
+    WalletV5Beta, WalletV5R1,
+    WalletHighloadV2, WalletHighloadV3R1,
+    WalletPreprocessedV2,
+    WalletTg,
+)
 
 from ton_client import (
     DomainCheckResult,
@@ -24,6 +33,28 @@ load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 MIN_RENEWAL_GRAM = 0.015
 DEFAULT_RENEWAL_GRAM = 0.015
+
+WALLET_CLASSES = {
+    "V1R1": WalletV1R1,
+    "V1R2": WalletV1R2,
+    "V1R3": WalletV1R3,
+    "V2R1": WalletV2R1,
+    "V2R2": WalletV2R2,
+    "V3R1": WalletV3R1,
+    "V3R2": WalletV3R2,
+    "V4R1": WalletV4R1,
+    "V4R2": WalletV4R2,
+    "V5BETA": WalletV5Beta,
+    "V5R1": WalletV5R1,
+    "HIGHLOAD_V2": WalletHighloadV2,
+    "HIGHLOAD_V3R1": WalletHighloadV3R1,
+    "PREPROCESSED_V2": WalletPreprocessedV2,
+    "WALLET_TG": WalletTg,
+}
+
+def get_wallet_class():
+    version = (os.getenv("TON_WALLET_VERSION") or "V5R1").strip().upper()
+    return WALLET_CLASSES.get(version, WalletV5R1)
 
 _PLACEHOLDER_MNEMONICS = {
     "",
@@ -180,7 +211,8 @@ async def execute_domain_renewal(
     client = create_ton_client()
     try:
         async with client:
-            wallet, _, _, _ = WalletV5R1.from_mnemonic(client, words)
+            WalletClass = get_wallet_class()
+            wallet, _, _, _ = WalletClass.from_mnemonic(client, words)
             transfer_kwargs = {
                 "destination": plan.target_address,
                 "amount": to_nano(plan.amount_gram),
