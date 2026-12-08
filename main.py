@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import xml.sax.saxutils as saxutils
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -36,6 +37,7 @@ from ton_client import (
     _format_safe_error,
     check_ton_domain,
     clear_cached_contracts,
+    create_ton_client,
     get_renewal_threshold_days,
     get_ton_api_key,
     load_cached_contracts,
@@ -56,7 +58,7 @@ daemon_logger = logging.getLogger("ton_domain_daemon")
 
 MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 168
-DEFAULT_INTERVAL_HOURS = 24
+DEFAULT_INTERVAL_HOURS = 3
 
 
 def _format_utc_date(timestamp: int) -> str:
@@ -403,6 +405,17 @@ def _ensure_scheduled_task() -> tuple[bool, str]:
                 pass
 
 
+def _wait_pid(timeout: float = 3.0) -> int | None:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        pid = _read_pid_file()
+        if pid and _is_pid_running(pid):
+            return pid
+        time.sleep(0.2)
+    pid = _read_pid_file()
+    return pid if pid and _is_pid_running(pid) else None
+
+
 def _start_daemon_now() -> tuple[bool, str]:
     existing_pid = _read_pid_file()
     if existing_pid and _is_pid_running(existing_pid):
@@ -414,6 +427,7 @@ def _start_daemon_now() -> tuple[bool, str]:
     startup_ok, startup_msg = _enable_startup_autostart(pythonw_path, script_path, BASE_DIR)
     task_ok, _ = _ensure_scheduled_task()
 
+    launched_in_session = False
     if task_ok:
         run_proc = subprocess.run(
             ["schtasks", "/run", "/tn", TASK_NAME],
@@ -422,26 +436,30 @@ def _start_daemon_now() -> tuple[bool, str]:
             encoding="utf-8",
             errors="replace",
         )
-        if run_proc.returncode == 0:
-            note = startup_msg if startup_ok else ""
-            return True, f"Фоновый мониторинг запущен. {note}".strip()
+        if run_proc.returncode != 0:
+            task_ok = False
 
-    flags = 0
-    if os.name == "nt":
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+    if not task_ok:
+        flags = 0
+        if os.name == "nt":
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+            )
+        subprocess.Popen(
+            [str(pythonw_path), str(script_path), "--daemon"],
+            cwd=str(BASE_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
         )
-    subprocess.Popen(
-        [str(pythonw_path), str(script_path), "--daemon"],
-        cwd=str(BASE_DIR),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=flags,
-    )
-    if startup_ok:
-        return True, f"Фоновый мониторинг запущен. {startup_msg}"
-    return True, f"Фоновый мониторинг запущен в текущей сессии. {startup_msg}"
+        launched_in_session = not startup_ok
+
+    pid = _wait_pid()
+    pid_part = f" (PID {pid})" if pid else ""
+    where_part = " в текущей сессии" if launched_in_session else ""
+    extra = f" {startup_msg}" if startup_ok else ""
+    return True, f"Фоновый мониторинг запущен{where_part}{pid_part}.{extra}".strip()
 
 
 def _stop_daemon_now() -> tuple[bool, str]:
@@ -550,7 +568,18 @@ def _print_domain_result(result: DomainCheckResult, threshold_days: int) -> None
 
 
 async def _check_many(domains: list[str]) -> list[DomainCheckResult]:
-    return await asyncio.gather(*(check_ton_domain(item) for item in domains))
+    has_key = bool(get_ton_api_key())
+    async with create_ton_client() as client:
+        if has_key:
+            return await asyncio.gather(
+                *(check_ton_domain(item, client=client) for item in domains)
+            )
+        out: list[DomainCheckResult] = []
+        for idx, item in enumerate(domains):
+            if idx > 0:
+                await asyncio.sleep(1.1)
+            out.append(await check_ton_domain(item, client=client))
+        return out
 
 
 def check_domains() -> None:

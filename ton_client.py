@@ -288,7 +288,10 @@ async def _read_nft_expiry(
         return False, None, _format_safe_error(exc)
 
 
-async def check_ton_domain(raw_domain: str) -> DomainCheckResult:
+async def check_ton_domain(
+    raw_domain: str,
+    client: Optional[ToncenterClient] = None,
+) -> DomainCheckResult:
     domain = normalize_ton_domain(raw_domain)
     if not domain:
         return DomainCheckResult(
@@ -299,60 +302,62 @@ async def check_ton_domain(raw_domain: str) -> DomainCheckResult:
         )
 
     threshold_days = get_renewal_threshold_days()
-    client = create_ton_client()
+    owns_client = client is None
+    active_client = client or create_ton_client()
 
     try:
-        async with client:
-            override_addr = _parse_env_override_contracts().get(domain)
-            cached_addr = load_cached_contracts().get(domain)
-            configured = override_addr or cached_addr
+        if owns_client:
+            await active_client.__aenter__()
 
-            nft_addr: Optional[Address] = None
-            if configured:
-                try:
-                    nft_addr = Address(configured)
-                except Exception:
-                    nft_addr = None
+        override_addr = _parse_env_override_contracts().get(domain)
+        cached_addr = load_cached_contracts().get(domain)
+        configured = override_addr or cached_addr
 
-            if nft_addr is None:
-                nft_addr = await _lookup_nft_item_address_v3(domain)
+        nft_addr: Optional[Address] = None
+        if configured:
+            try:
+                nft_addr = Address(configured)
+            except Exception:
+                nft_addr = None
 
-            if nft_addr is not None:
-                is_active, expires_at, err = await _read_nft_expiry(client, nft_addr)
-                if is_active:
-                    fmt_addr = _format_address(nft_addr)
-                    # Ручные оверрайды из env в кэш не сохраняем, чтобы не смешивать источники
-                    if expires_at is not None and fmt_addr and not override_addr:
-                        save_domain_contract(domain, fmt_addr)
-                    days_left, renewal_needed = _compute_expiration_state(
-                        expires_at, threshold_days
-                    )
-                    return DomainCheckResult(
-                        domain=domain,
-                        exists=True,
-                        contract_address=fmt_addr,
-                        expires_at=expires_at,
-                        days_left=days_left,
-                        renewal_needed=renewal_needed,
-                        status="Найден",
-                        error=err,
-                    )
+        if nft_addr is None:
+            nft_addr = await _lookup_nft_item_address_v3(domain)
 
-            wallet_rec = await client.dnsresolve(domain, category=DNSCategory.WALLET)
-            wallet_addr = _extract_address_from_dns_record(wallet_rec)
-            if wallet_addr:
+        if nft_addr is not None:
+            is_active, expires_at, err = await _read_nft_expiry(active_client, nft_addr)
+            if is_active:
+                fmt_addr = _format_address(nft_addr)
+                if expires_at is not None and fmt_addr and not override_addr:
+                    save_domain_contract(domain, fmt_addr)
+                days_left, renewal_needed = _compute_expiration_state(
+                    expires_at, threshold_days
+                )
                 return DomainCheckResult(
                     domain=domain,
                     exists=True,
-                    contract_address=wallet_addr,
-                    status="Найден (указан wallet-адрес, срок не получен)",
+                    contract_address=fmt_addr,
+                    expires_at=expires_at,
+                    days_left=days_left,
+                    renewal_needed=renewal_needed,
+                    status="Найден",
+                    error=err,
                 )
 
+        wallet_rec = await active_client.dnsresolve(domain, category=DNSCategory.WALLET)
+        wallet_addr = _extract_address_from_dns_record(wallet_rec)
+        if wallet_addr:
             return DomainCheckResult(
                 domain=domain,
-                exists=False,
-                status="Не найден или записи не заданы",
+                exists=True,
+                contract_address=wallet_addr,
+                status="Найден (указан wallet-адрес, срок не получен)",
             )
+
+        return DomainCheckResult(
+            domain=domain,
+            exists=False,
+            status="Не найден или записи не заданы",
+        )
     except Exception as exc:
         return DomainCheckResult(
             domain=domain,
@@ -360,3 +365,6 @@ async def check_ton_domain(raw_domain: str) -> DomainCheckResult:
             status="Ошибка сети",
             error=_format_safe_error(exc),
         )
+    finally:
+        if owns_client:
+            await active_client.__aexit__(None, None, None)
