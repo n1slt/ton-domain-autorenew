@@ -21,13 +21,13 @@
 ## Диаграмма потоков данных (DFD)
 
 ```mermaid
-flowchart TB
-    User["Пользователь /<br/>Автозапуск Windows"] --> Main["main.py<br/>(CLI и _daemon_loop)"]
-    Main <--> Config[".env и<br/>watched_domains.json"]
+flowchart LR
+    User["Пользователь /<br/>Автозапуск"] --> Main["main.py<br/>(CLI / демон)"]
+    Main <--> Config[".env /<br/>watched_domains"]
     Main --> Client["ton_client.py"]
-    Client <--> Cache["domain_contracts_<br/>cache.json"]
-    Client <--> TON["Toncenter API v3 /<br/>TON Mainnet"]
+    Client <--> Cache["contracts_cache"]
+    Client <--> TON["Toncenter v3 /<br/>TON Mainnet"]
     Main --> Renew["domain_renew.py"]
     Renew --> TON
-    Main <--> Runtime["daemon.log и<br/>daemon.pid"]
+    Main <--> Runtime["daemon.log /<br/>daemon.pid"]
 ```
