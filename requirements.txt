@@ -1,5 +1,4 @@
 aiohttp
-keyring
 python-dotenv
 questionary
 rich
