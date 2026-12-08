@@ -27,6 +27,7 @@ from domain_renew import (
     execute_domain_renewal,
     get_renewal_amount_gram,
     get_ton_mnemonic,
+    get_wallet_version,
 )
 from ton_client import (
     MAX_THRESHOLD_DAYS,
@@ -818,7 +819,7 @@ def _print_config_summary() -> None:
     console.print(f"Порог продления: {get_renewal_threshold_days()} дн.")
     console.print(f"Сумма продления: {get_renewal_amount_gram()} GRAM")
     console.print(f"Интервал проверки: {_get_check_interval_hours()} ч.")
-    console.print(f"Версия кошелька: {os.getenv('TON_WALLET_VERSION', 'V5R1')}")
+    console.print(f"Версия кошелька: {get_wallet_version()}")
     console.print(f"Домены мониторинга: {', '.join(watched) if watched else 'не заданы'}")
     console.print(f"Кэш контрактов: {len(cache)} домен(ов)")
     console.print(f"TON_API_KEY задан: {bool(get_ton_api_key())}")

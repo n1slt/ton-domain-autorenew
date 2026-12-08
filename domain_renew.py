@@ -52,9 +52,13 @@ WALLET_CLASSES = {
     "WALLET_TG": WalletTg,
 }
 
+def get_wallet_version() -> str:
+    raw = (os.getenv("TON_WALLET_VERSION") or "").strip().upper()
+    return raw if raw in WALLET_CLASSES else "V5R1"
+
+
 def get_wallet_class():
-    version = (os.getenv("TON_WALLET_VERSION") or "V5R1").strip().upper()
-    return WALLET_CLASSES.get(version, WalletV5R1)
+    return WALLET_CLASSES[get_wallet_version()]
 
 _PLACEHOLDER_MNEMONICS = {
     "",
@@ -212,7 +216,8 @@ async def execute_domain_renewal(
     try:
         async with client:
             WalletClass = get_wallet_class()
-            wallet, _, _, _ = WalletClass.from_mnemonic(client, words)
+            created = WalletClass.from_mnemonic(client, words)
+            wallet = created[0] if isinstance(created, tuple) else created
             transfer_kwargs = {
                 "destination": plan.target_address,
                 "amount": to_nano(plan.amount_gram),
